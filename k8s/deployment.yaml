@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: automl-server
+  labels:
+    app: automl-server
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: automl-server
+  template:
+    metadata:
+      labels:
+        app: automl-server
+    spec:
+      containers:
+      - name: automl-server
+        image: ghcr.io/USER/REPO:latest  # CI/CD will update this
+        ports:
+        - containerPort: 8000
+        env:
+        - name: MLFLOW_TRACKING_URI
+          valueFrom:
+            secretKeyRef:
+              name: mlflow-secrets
+              key: tracking-uri
+        - name: MODEL_URI
+          value: "models:/automl_model/Production"
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 15
+          periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: automl-service
+spec:
+  selector:
+    app: automl-server
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8000
+  type: LoadBalancer

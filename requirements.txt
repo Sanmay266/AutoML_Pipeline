@@ -1,0 +1,14 @@
+mlflow==2.10.0
+pandas==2.2.0
+scikit-learn==1.4.0
+fastapi==0.109.0
+uvicorn==0.27.0
+pydantic==2.6.0
+pydantic-settings==2.1.0
+gunicorn==21.2.0
+pytest==8.0.0
+httpx==0.26.0
+optuna==3.5.0
+
+prefect==2.16.0
+prefect-mlflow==0.1.2
