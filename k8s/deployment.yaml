@@ -1,22 +1,22 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: automl-server
+  name: ml-model-server
   labels:
-    app: automl-server
+    app: ml-model-server
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app: automl-server
+      app: ml-model-server
   template:
     metadata:
       labels:
-        app: automl-server
+        app: ml-model-server
     spec:
       containers:
-      - name: automl-server
-        image: ghcr.io/USER/REPO:latest  # CI/CD will update this
+      - name: ml-model-server
+        image: ghcr.io/YOUR_USERNAME/ml-model-server:latest
         ports:
         - containerPort: 8000
         env:
@@ -25,11 +25,18 @@ spec:
             secretKeyRef:
               name: mlflow-secrets
               key: tracking-uri
-        - name: MODEL_URI
-          value: "models:/automl_model/Production"
+        - name: MODEL_NAME
+          value: "ml_model"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
         readinessProbe:
           httpGet:
-            path: /health
+            path: /ready
             port: 8000
           initialDelaySeconds: 5
           periodSeconds: 10
@@ -43,12 +50,12 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: automl-service
+  name: ml-model-service
 spec:
   selector:
-    app: automl-server
+    app: ml-model-server
   ports:
-    - protocol: TCP
-      port: 80
-      targetPort: 8000
+  - protocol: TCP
+    port: 80
+    targetPort: 8000
   type: LoadBalancer

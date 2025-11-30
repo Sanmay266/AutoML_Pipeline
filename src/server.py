@@ -1,135 +1,167 @@
+"""
+FastAPI inference server with monitoring and health checks.
+"""
 import os
-import pandas as pd
-import mlflow.pyfunc
-from fastapi import FastAPI, HTTPException, Request
-from contextlib import asynccontextmanager
-from typing import List, Dict, Any
-import sys
 import time
 import json
 import logging
 from datetime import datetime
+from typing import Any
+from contextlib import asynccontextmanager
 
-# Add project root to path
+import pandas as pd
+import mlflow.pyfunc
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel
+import sys
+
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-
 from config import settings
 
-# Setup logging
+# Logging setup
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("monitoring")
-logger.setLevel(logging.INFO)
-# Clear existing handlers to avoid duplicates during reload
-if logger.hasHandlers():
-    logger.handlers.clear()
+logger = logging.getLogger("inference")
 
-file_handler = logging.FileHandler("monitoring_logs.jsonl")
-file_handler.setFormatter(logging.Formatter('%(message)s'))
-logger.addHandler(file_handler)
+# Monitoring logger (JSON lines)
+monitor_logger = logging.getLogger("monitoring")
+monitor_logger.setLevel(logging.INFO)
+if not monitor_logger.handlers:
+    handler = logging.FileHandler("monitoring_logs.jsonl")
+    handler.setFormatter(logging.Formatter('%(message)s'))
+    monitor_logger.addHandler(handler)
 
-# Global model variable
+# Global model
 model = None
+model_info = {}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Lifespan context manager to load the model on startup.
-    """
-    global model
-    # Allow overriding the model URI via env var (useful for baking model into image)
-    # Default to loading from the Registry (Production stage)
-    default_uri = f"models:/{settings.MODEL_NAME}/{settings.PROD_TAG}"
-    model_uri = os.getenv("MODEL_URI", default_uri)
+    """Load model on startup."""
+    global model, model_info
     
-    print(f"Attempting to load model from: {model_uri}")
-    print(f"Tracking URI: {settings.MLFLOW_TRACKING_URI}")
+    # Determine model URI
+    if settings.MODEL_URI:
+        model_uri = settings.MODEL_URI
+    else:
+        model_uri = f"models:/{settings.MODEL_NAME}@{settings.CHAMPION_ALIAS}"
+    
+    logger.info(f"Loading model from: {model_uri}")
+    mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
     
     try:
-        # Set tracking URI just in case it's needed for remote registry
-        mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
         model = mlflow.pyfunc.load_model(model_uri)
-        print("✅ Model loaded successfully.")
+        model_info = {
+            "uri": model_uri,
+            "loaded_at": datetime.now().isoformat(),
+        }
+        logger.info("✅ Model loaded successfully")
     except Exception as e:
-        print(f"❌ Error loading model: {e}")
-        print("Server will start, but /predict will fail until a model is loaded.")
+        logger.error(f"❌ Failed to load model: {e}")
+        logger.info("Server starting without model - /predict will return 503")
     
     yield
-    
-    # Cleanup
     model = None
 
-app = FastAPI(title="AutoML Model Server", lifespan=lifespan)
 
-@app.middleware("http")
-async def monitor_requests(request: Request, call_next):
-    """
-    Middleware to log requests and responses for monitoring.
-    """
-    start_time = time.time()
+app = FastAPI(
+    title="ML Model Server",
+    description="Production ML inference API",
+    lifespan=lifespan
+)
+
+
+class PredictionRequest(BaseModel):
+    """Flexible prediction request - accepts list of feature dicts."""
+    data: list[dict[str, Any]]
     
-    # Process the request
-    response = await call_next(request)
-    
-    # Calculate latency
-    latency = time.time() - start_time
-    
-    # We only care about logging predictions
-    if request.url.path == "/predict" and response.status_code == 200:
-        # Note: Reading the request body in middleware can be tricky because it consumes the stream.
-        # For a production system, we'd use a background task or a more robust way to capture this.
-        # Here, we'll log the fact that a prediction happened and the latency.
-        # To log the actual data, it's safer to do it inside the endpoint handler.
-        pass
-        
-    return response
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "data": [{"feature_0": 1.0, "feature_1": 0.5, "category": "A"}]
+            }
+        }
+
+
+class PredictionResponse(BaseModel):
+    predictions: list[Any]
+    latency_ms: float
+
 
 @app.get("/health")
-def health_check():
-    """
-    Health check endpoint. Returns 503 if model is not loaded.
-    """
+def health():
+    """Health check endpoint."""
     if model is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
-    return {"status": "healthy", "model_name": settings.MODEL_NAME}
+    
+    return {
+        "status": "healthy",
+        "model": settings.MODEL_NAME,
+        "model_info": model_info,
+        "timestamp": datetime.now().isoformat(),
+    }
 
-@app.post("/predict")
-async def predict(data: List[Dict[str, Any]]):
+
+@app.get("/ready")
+def ready():
+    """Readiness probe - returns 200 only when model is loaded."""
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model not ready")
+    return {"ready": True}
+
+
+@app.post("/predict", response_model=PredictionResponse)
+async def predict(request: PredictionRequest):
     """
-    Prediction endpoint.
-    Accepts a list of feature dictionaries (records).
-    Returns a list of predictions.
+    Make predictions.
+    
+    Accepts a list of feature dictionaries.
+    Returns predictions and latency.
     """
     if model is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
     
-    start_time = time.time()
+    start = time.time()
     
     try:
-        # Convert input list of dicts to DataFrame
-        # This handles generic inputs as long as keys match feature names
-        df = pd.DataFrame(data)
+        df = pd.DataFrame(request.data)
+        predictions = model.predict(df).tolist()
+        latency_ms = (time.time() - start) * 1000
         
-        # Make prediction
-        predictions = model.predict(df)
-        prediction_list = predictions.tolist()
-        
-        # --- MONITORING LOGGING ---
-        latency = time.time() - start_time
+        # Log for monitoring
         log_entry = {
             "timestamp": datetime.now().isoformat(),
-            "inputs": data, # Log the raw input
-            "predictions": prediction_list,
-            "latency_seconds": latency,
-            "model_version": settings.PROD_TAG # Or fetch actual version from model metadata
+            "n_samples": len(request.data),
+            "latency_ms": latency_ms,
+            "inputs": request.data,
+            "predictions": predictions,
         }
-        # Log as JSON line
-        logger.info(json.dumps(log_entry))
-        # --------------------------
+        monitor_logger.info(json.dumps(log_entry))
         
-        # Return as list
-        return {"predictions": prediction_list}
+        return PredictionResponse(predictions=predictions, latency_ms=latency_ms)
+    
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Prediction error: {str(e)}")
+        logger.error(f"Prediction error: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/model/info")
+def model_metadata():
+    """Get model metadata."""
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    
+    info = {"model_name": settings.MODEL_NAME, **model_info}
+    
+    # Try to get signature
+    if hasattr(model, 'metadata') and model.metadata:
+        if hasattr(model.metadata, 'signature') and model.metadata.signature:
+            sig = model.metadata.signature
+            info["input_schema"] = str(sig.inputs) if sig.inputs else None
+            info["output_schema"] = str(sig.outputs) if sig.outputs else None
+    
+    return info
+
 
 if __name__ == "__main__":
     import uvicorn
