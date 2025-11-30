@@ -1,50 +1,65 @@
-# ML Project Template
+# AutoML Pipeline
 
-Production-ready ML pipeline template with MLflow tracking, Optuna tuning, FastAPI serving, and Kubernetes deployment.
+An end-to-end automated machine learning pipeline that handles data validation, model selection, hyperparameter tuning, experiment tracking, model registry, and production deployment.
 
 ## Features
 
-- **Multi-model support**: RandomForest, GradientBoosting, LogisticRegression, Ridge (easily extensible)
-- **Auto hyperparameter tuning**: Optuna with configurable search spaces
-- **Data validation**: Pandera schemas for input validation
-- **Data versioning**: DVC integration for dataset tracking
-- **Model registry**: MLflow with aliases (champion/challenger pattern)
-- **Drift detection**: Statistical tests (KS, Chi-squared) for monitoring
-- **Production serving**: FastAPI with health probes
-- **Container ready**: Docker + Kubernetes manifests
+- **Automated Model Selection**: Optuna finds the best model (RandomForest, GradientBoosting, LogisticRegression, Ridge) and hyperparameters
+- **Data Validation**: Pandera schemas ensure data quality before training
+- **Data Versioning**: DVC integration for reproducible experiments
+- **Experiment Tracking**: MLflow logs all parameters, metrics, and artifacts
+- **Model Registry**: Champion/challenger pattern with automatic promotion
+- **Production Serving**: FastAPI with health probes and monitoring
+- **Drift Detection**: Statistical tests (KS, Chi-squared) to detect data drift
+- **Container Ready**: Docker + Kubernetes deployment with resource limits
+
+## Architecture
+
+```
+┌─────────────┐    ┌─────────────┐    ┌─────────────┐    ┌─────────────┐
+│    Data     │───▶│  Training   │───▶│  Registry   │───▶│   Serving   │
+│  Validation │    │  + Optuna   │    │  + MLflow   │    │  + FastAPI  │
+└─────────────┘    └─────────────┘    └─────────────┘    └─────────────┘
+       │                  │                  │                  │
+       ▼                  ▼                  ▼                  ▼
+   Pandera           Auto-tuning        Champion/          REST API
+   Schemas           Best model         Challenger         /predict
+```
 
 ## Quick Start
 
 ```bash
-# 1. Clone this repo for a new project
-git clone https://github.com/YOUR_USERNAME/ml-template my-ml-project
-cd my-ml-project
+# 1. Clone
+git clone https://github.com/Sanmay266/AutoML_Pipeline.git
+cd AutoML_Pipeline
 
-# 2. Setup environment
+# 2. Configure
 cp .env.example .env
-# Edit .env with your settings
+# Edit .env: set TASK_TYPE, TARGET_COLUMN, DATA_PATH
 
 # 3. Install
 make install
 
-# 4. Train
+# 4. Train (auto-selects best model)
 make train
 
-# 5. Register & serve
+# 5. Register to MLflow
 make register
+
+# 6. Serve
 make serve
 ```
 
 ## Project Structure
 
 ```
-├── config.py              # Configuration (env-based)
+├── config.py              # Configuration
 ├── src/
-│   ├── data_loader.py     # Data loading & validation ← CUSTOMIZE THIS
+│   ├── data_loader.py     # Data loading & validation
 │   ├── model_factory.py   # Model definitions & search spaces
-│   ├── train.py           # Training with Optuna
+│   ├── train.py           # AutoML training with Optuna
 │   ├── evaluate.py        # Metrics (classification/regression)
-│   ├── dvc_utils.py       # Data versioning utilities
+│   ├── dvc_utils.py       # Data versioning
 │   └── server.py          # FastAPI inference server
 ├── scripts/
 │   ├── register_model.py  # Model registry management
@@ -61,69 +76,55 @@ Edit `.env`:
 
 ```bash
 TASK_TYPE=classification    # or "regression"
-TARGET_COLUMN=target        # your target column name
+TARGET_COLUMN=target        # your label column
 MODEL_NAME=my_model         # MLflow registry name
 DATA_PATH=data/train.csv    # path to your data
+OPTUNA_TIMEOUT=300          # tuning time in seconds
+OPTUNA_TRIALS=100           # max tuning trials
 ```
 
-## Customization Guide
+## Usage
 
-### 1. Data Loading (Required)
+### Training
 
-Edit `src/data_loader.py`:
-
-```python
-def load_data(path=None, **kwargs):
-    # Load from CSV
-    return pd.read_csv(path or settings.DATA_PATH)
-
-def get_schema():
-    # Define your data schema
-    return pa.DataFrameSchema({
-        "age": pa.Column(int, pa.Check.ge(0)),
-        "income": pa.Column(float),
-        "category": pa.Column(str, pa.Check.isin(["A", "B", "C"])),
-        "target": pa.Column(int, pa.Check.isin([0, 1])),
-    })
+```bash
+make train          # Full AutoML (model selection + tuning)
+make train-smoke    # Quick test run
 ```
 
-### 2. Add Models (Optional)
-
-Edit `src/model_factory.py`:
-
-```python
-from xgboost import XGBClassifier
-
-CLASSIFIERS = {
-    "random_forest": RandomForestClassifier,
-    "xgboost": XGBClassifier,  # Add new model
-}
-
-def get_search_space(trial, model_name):
-    spaces = {
-        "xgboost": {
-            "n_estimators": trial.suggest_int("n_estimators", 50, 300),
-            "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.3),
-        },
-    }
+Output:
+```
+📊 Loading data...
+   Train: 800, Test: 200
+🔍 Starting Optuna optimization...
+✅ Best model: gradient_boosting
+✅ Best params: {'n_estimators': 150, 'learning_rate': 0.08}
+📈 Metrics: {'accuracy': 0.87, 'f1': 0.85}
 ```
 
-### 3. Custom Metrics (Optional)
+### Model Registry
 
-Edit `src/evaluate.py` to add domain-specific metrics.
+```bash
+make register       # Register + promote if better than current champion
+make register-force # Force promotion
+```
 
-## Commands
+### Serving
 
-| Command | Description |
-|---------|-------------|
-| `make install` | Install dependencies |
-| `make train` | Train with Optuna tuning |
-| `make train-smoke` | Quick test run |
-| `make register` | Register best model to MLflow |
-| `make serve` | Start FastAPI server |
-| `make drift` | Run drift analysis |
-| `make test` | Run tests |
-| `make docker-build` | Build Docker image |
+```bash
+make serve          # Start API server
+
+# Make predictions
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{"data": [{"feature_0": 1.0, "feature_1": 0.5, "category": "A"}]}'
+```
+
+### Monitoring
+
+```bash
+make drift          # Analyze data drift
+```
 
 ## API Endpoints
 
@@ -134,30 +135,39 @@ Edit `src/evaluate.py` to add domain-specific metrics.
 | `/predict` | POST | Make predictions |
 | `/model/info` | GET | Model metadata |
 
-### Prediction Example
+## Customization
 
-```bash
-curl -X POST http://localhost:8000/predict \
-  -H "Content-Type: application/json" \
-  -d '{"data": [{"feature_0": 1.0, "feature_1": 0.5, "category": "A"}]}'
+### Add Your Data
+
+1. Place data in `data/` folder
+2. Update `.env` with `DATA_PATH`
+3. Edit `src/data_loader.py` → `get_schema()` for your columns
+
+### Add New Models
+
+Edit `src/model_factory.py`:
+
+```python
+from xgboost import XGBClassifier
+
+CLASSIFIERS = {
+    "random_forest": RandomForestClassifier,
+    "xgboost": XGBClassifier,  # Add new model
+}
 ```
 
-## Data Versioning with DVC
+## Commands
 
-```bash
-# Initialize DVC
-dvc init
-dvc remote add -d storage s3://my-bucket/data
-
-# Track data
-dvc add data/train.csv
-git add data/train.csv.dvc .gitignore
-git commit -m "Add training data v1"
-dvc push
-
-# Pull data on another machine
-dvc pull
-```
+| Command | Description |
+|---------|-------------|
+| `make install` | Install dependencies |
+| `make train` | Run AutoML training |
+| `make train-smoke` | Quick test |
+| `make register` | Register model to MLflow |
+| `make serve` | Start API server |
+| `make drift` | Run drift analysis |
+| `make test` | Run tests |
+| `make docker-build` | Build Docker image |
 
 ## Deployment
 
@@ -165,15 +175,22 @@ dvc pull
 
 ```bash
 make docker-build
-docker run -p 8000:8000 -e MODEL_URI=models:/my_model@champion ml-model-server
+docker run -p 8000:8000 ml-model-server
 ```
 
 ### Kubernetes
 
 ```bash
-# Update image in k8s/deployment.yaml
 kubectl apply -f k8s/
 ```
+
+## Tech Stack
+
+- **ML**: scikit-learn, Optuna
+- **Tracking**: MLflow
+- **Data**: Pandas, Pandera, DVC
+- **API**: FastAPI, Uvicorn
+- **Deployment**: Docker, Kubernetes
 
 ## License
 
