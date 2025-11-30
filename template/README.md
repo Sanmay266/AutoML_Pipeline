@@ -1,70 +1,114 @@
 # ML Project Template
 
-A production-ready ML pipeline template with MLflow tracking, Prefect orchestration, FastAPI serving, and Kubernetes deployment.
+Production-ready ML pipeline template with MLflow tracking, Optuna tuning, FastAPI serving, and Kubernetes deployment.
+
+## Features
+
+- **Multi-model support**: RandomForest, GradientBoosting, LogisticRegression, Ridge (easily extensible)
+- **Auto hyperparameter tuning**: Optuna with configurable search spaces
+- **Data validation**: Pandera schemas for input validation
+- **Model registry**: MLflow with aliases (champion/challenger pattern)
+- **Drift detection**: Statistical tests (KS, Chi-squared) for monitoring
+- **Production serving**: FastAPI with health probes
+- **Container ready**: Docker + Kubernetes manifests
 
 ## Quick Start
 
 ```bash
-# 1. Create new project from template
-cookiecutter gh:YOUR_USERNAME/ml-template
-# OR copy this folder and rename
+# 1. Copy template to new project
+cp -r template/ my-ml-project/
+cd my-ml-project/
 
-# 2. Install dependencies
-make install
-
-# 3. Configure your project
+# 2. Setup environment
 cp .env.example .env
 # Edit .env with your settings
 
-# 4. Train a model
+# 3. Install
+make install
+
+# 4. Train
 make train
 
-# 5. Register model
+# 5. Register & serve
 make register
-
-# 6. Serve locally
 make serve
 ```
 
 ## Project Structure
 
 ```
-├── config.py              # Centralized configuration
+├── config.py              # Configuration (env-based)
 ├── src/
-│   ├── data_loader.py     # Data loading & validation (CUSTOMIZE THIS)
-│   ├── model_factory.py   # Model creation & hyperparameter spaces
-│   ├── train.py           # Training logic with Optuna
-│   ├── evaluate.py        # Evaluation metrics & artifacts
-│   ├── flow.py            # Prefect orchestration
+│   ├── data_loader.py     # Data loading & validation ← CUSTOMIZE THIS
+│   ├── model_factory.py   # Model definitions & search spaces
+│   ├── train.py           # Training with Optuna
+│   ├── evaluate.py        # Metrics (classification/regression)
 │   └── server.py          # FastAPI inference server
 ├── scripts/
 │   ├── register_model.py  # Model registry management
-│   └── analyze_drift.py   # Data drift detection
+│   └── analyze_drift.py   # Drift detection
 ├── tests/
-│   └── test_model.py      # Model tests
 ├── k8s/                   # Kubernetes manifests
 ├── Dockerfile
-├── Makefile
-└── requirements.txt
+└── Makefile
+```
+
+## Configuration
+
+Edit `.env`:
+
+```bash
+TASK_TYPE=classification    # or "regression"
+TARGET_COLUMN=target        # your target column name
+MODEL_NAME=my_model         # MLflow registry name
+DATA_PATH=data/train.csv    # path to your data
 ```
 
 ## Customization Guide
 
-### 1. Define Your Data (`src/data_loader.py`)
-- Implement `load_data()` to load your dataset
-- Define your schema in `get_schema()`
-- Adjust `get_feature_columns()` for your features
+### 1. Data Loading (Required)
 
-### 2. Configure Models (`src/model_factory.py`)
-- Add/remove models in `MODELS` dict
-- Define hyperparameter search spaces in `get_search_space()`
+Edit `src/data_loader.py`:
 
-### 3. Set Metrics (`src/evaluate.py`)
-- Choose classification or regression metrics
-- Add custom metrics as needed
+```python
+def load_data(path=None, **kwargs):
+    # Load from CSV
+    return pd.read_csv(path or settings.DATA_PATH)
 
-### 4. Environment Variables
-See `.env.example` for all configuration options.
+def get_schema():
+    # Define your data schema
+    return pa.DataFrameSchema({
+        "age": pa.Column(int, pa.Check.ge(0)),
+        "income": pa.Column(float),
+        "category": pa.Column(str, pa.Check.isin(["A", "B", "C"])),
+        "target": pa.Column(int, pa.Check.isin([0, 1])),
+    })
+```
+
+### 2. Add Models (Optional)
+
+Edit `src/model_factory.py`:
+
+```python
+from xgboost import XGBClassifier
+
+CLASSIFIERS = {
+    "random_forest": RandomForestClassifier,
+    "xgboost": XGBClassifier,  # Add new model
+}
+
+def get_search_space(trial, model_name):
+    spaces = {
+        "xgboost": {
+            "n_estimators": trial.suggest_int("n_estimators", 50, 300),
+            "learning_rate": trial.suggest_float("learning_rate", 0.01, 0.3),
+        },
+    }
+```
+
+### 3. Custom Metrics (Optional)
+
+Edit `src/evaluate.py` to add domain-specific metrics.
 
 ## Commands
 
@@ -73,10 +117,53 @@ See `.env.example` for all configuration options.
 | `make install` | Install dependencies |
 | `make train` | Train with Optuna tuning |
 | `make train-smoke` | Quick test run |
-| `make flow` | Run Prefect flow |
-| `make serve` | Start API server |
-| `make register` | Register best model |
-| `make drift` | Analyze data drift |
+| `make register` | Register best model to MLflow |
+| `make serve` | Start FastAPI server |
+| `make drift` | Run drift analysis |
 | `make test` | Run tests |
-| `make lint` | Lint code |
 | `make docker-build` | Build Docker image |
+
+## API Endpoints
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/health` | GET | Health check |
+| `/ready` | GET | Readiness probe |
+| `/predict` | POST | Make predictions |
+| `/model/info` | GET | Model metadata |
+
+### Prediction Example
+
+```bash
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{"data": [{"feature_0": 1.0, "feature_1": 0.5, "category": "A"}]}'
+```
+
+## Data Versioning (Optional)
+
+For DVC integration, checkout the `feature/dvc-integration` branch:
+
+```bash
+git checkout feature/dvc-integration
+```
+
+## Deployment
+
+### Docker
+
+```bash
+make docker-build
+docker run -p 8000:8000 -e MODEL_URI=models:/my_model@champion ml-model-server
+```
+
+### Kubernetes
+
+```bash
+# Update image in k8s/deployment.yaml
+kubectl apply -f k8s/
+```
+
+## License
+
+MIT
